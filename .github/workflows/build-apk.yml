@@ -1,0 +1,105 @@
+name: Build APK
+
+# Собирает подписанный APK для RuStore на бесплатном раннере GitHub.
+#
+# Первый запуск создаст ключ подписи и приложит его к артефакту —
+# скачай и сохрани как секреты, иначе обновления приложения
+# нельзя будет загрузить в RuStore (подпись должна совпадать).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Версия (например 1.0.1)"
+        required: false
+        default: "1.0.0"
+      version_code:
+        description: "Номер сборки (целое число, каждый раз больше)"
+        required: false
+        default: "1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Забрать код
+        uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Установить платформу
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" \
+            "platform-tools" > /dev/null
+
+      - name: Ключ подписи
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          mkdir -p signing
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > signing/release.jks
+            echo "Используем ключ из секретов"
+          else
+            keytool -genkeypair -v \
+              -keystore signing/release.jks \
+              -storepass assistantpass \
+              -keypass assistantpass \
+              -alias nsodiary \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=NSO Diary, OU=Student, O=NSO Diary, L=Novosibirsk, C=RU"
+
+            echo "KEYSTORE_PASSWORD=assistantpass" >> $GITHUB_ENV
+            echo "KEY_ALIAS=nsodiary" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=assistantpass" >> $GITHUB_ENV
+
+            echo "::warning::Ключ создан заново. Скачай artifact signing-key и сохрани его в секреты KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD"
+          fi
+
+          echo "KEYSTORE_PATH=$PWD/signing/release.jks" >> $GITHUB_ENV
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Собрать APK
+        env:
+          VERSION_NAME: ${{ inputs.version_name }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Переименовать
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release.apk \
+             "out/NSODiary-${{ inputs.version_name }}.apk"
+          ls -lh out
+
+      - name: Отдать APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NSODiary-apk
+          path: out/*.apk
+          retention-days: 30
+
+      - name: Отдать ключ подписи
+        if: ${{ secrets.KEYSTORE_BASE64 == '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: signing-key
+          path: signing/release.jks
+          retention-days: 30
