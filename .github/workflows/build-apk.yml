@@ -47,7 +47,6 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          touch signing/generated.flag
         run: |
           mkdir -p signing
 
@@ -66,6 +65,7 @@ jobs:
             echo "KEYSTORE_PASSWORD=assistantpass" >> $GITHUB_ENV
             echo "KEY_ALIAS=nsodiary" >> $GITHUB_ENV
             echo "KEY_PASSWORD=assistantpass" >> $GITHUB_ENV
+            touch signing/generated.flag
 
             echo "::warning::Ключ создан заново. Скачай artifact signing-key и сохрани его в секреты KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD"
           fi
