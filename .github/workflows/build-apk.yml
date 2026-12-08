@@ -47,6 +47,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          touch signing/generated.flag
         run: |
           mkdir -p signing
 
@@ -97,7 +98,7 @@ jobs:
           retention-days: 30
 
       - name: Отдать ключ подписи
-        if: ${{ secrets.KEYSTORE_BASE64 == '' }}
+        if: hashFiles('signing/generated.flag') != ''
         uses: actions/upload-artifact@v4
         with:
           name: signing-key
