@@ -4,30 +4,59 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 
 /**
  * NSO Diary — дневник Новосибирской области.
  *
- * Приложение открывает сайт в WebView: так работает всё, что есть на сайте
- * (оценки, домашка, чаты, ИИ-агент), а в магазине появляется полноценное
- * приложение с иконкой.
+ * 1. Первый экран — вход (login.html?view=login). Если сессия уже есть,
+ *    страница сама уводит в дневник.
+ * 2. Кнопка «Подключить дневник» открывает school.nso.ru. Ученик входит
+ *    через Госуслуги, приложение забирает cookies и отдаёт серверу.
+ * 3. Сервер сам качает оценки и домашку — закладка больше не нужна.
  */
 class MainActivity : AppCompatActivity() {
 
     companion object {
-        private const val START_URL = "https://diary-nso.vercel.app/"
+        private const val SITE = "https://diary-nso.vercel.app"
         private const val HOST = "diary-nso.vercel.app"
+
+        // Первый экран — вход, а не главная страница сайта
+        private const val START_URL = "$SITE/login.html?view=login"
+        private const val DIARY_URL = "$SITE/diary.html"
+        private const val MARKS_URL = "$SITE/marks.html"
+
+        private const val PORTAL_URL = "https://school.nso.ru/journal-app"
+        private const val API = "https://nso-diary-api-t3yd.onrender.com"
+        private const val SYNC_WEEKS = 20
     }
 
     private lateinit var webView: WebView
     private lateinit var refresh: SwipeRefreshLayout
+    private lateinit var portalBar: View
+    private lateinit var status: TextView
+    private lateinit var linkButton: View
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var portalMode = false
+    private var linking = false
+    private var linkAttempts = 0
+    private var portalUserId = "u.20"
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,6 +65,9 @@ class MainActivity : AppCompatActivity() {
 
         webView = findViewById(R.id.webView)
         refresh = findViewById(R.id.refresh)
+        portalBar = findViewById(R.id.portalBar)
+        status = findViewById(R.id.status)
+        linkButton = findViewById(R.id.linkButton)
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -47,9 +79,10 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             useWideViewPort = true
             mediaPlaybackRequiresUserGesture = false
-            userAgentString = userAgentString
-                // в приложении не должно быть пометки "; wv"
-                .replace("; wv", "")
+            allowFileAccess = false
+            allowContentAccess = false
+            // Убираем пометку "; wv" — иначе Госуслуги могут не пустить WebView
+            userAgentString = userAgentString.replace("; wv", "")
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -57,28 +90,303 @@ class MainActivity : AppCompatActivity() {
                 view: WebView,
                 request: WebResourceRequest
             ): Boolean {
-                val host = request.url.host ?: return false
+                val uri = request.url
+                val scheme = (uri.scheme ?: "").lowercase()
 
-                if (host.endsWith(HOST) || host.endsWith("onrender.com") ||
-                    host.endsWith("school.nso.ru") || host.endsWith("esia.gosuslugi.ru")
-                ) {
-                    return false
+                if (scheme != "http" && scheme != "https") {
+                    return openExternal(uri)
                 }
 
-                // Внешние ссылки — в системный браузер
-                startActivity(Intent(Intent.ACTION_VIEW, request.url))
-                return true
+                val host = (uri.host ?: "").lowercase()
+
+                if (isTrustedHost(host)) return false
+
+                return openExternal(uri)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 refresh.isRefreshing = false
+
+                if (portalMode) {
+                    onPortalPage(url)
+                } else {
+                    updateLinkButton(url)
+                }
             }
         }
 
         refresh.setOnRefreshListener { webView.reload() }
         refresh.setColorSchemeColors(0xFF0A84FF.toInt())
 
+        linkButton.setOnClickListener { startPortal() }
+        findViewById<View>(R.id.cancelPortal).setOnClickListener { cancelPortal() }
+
         webView.loadUrl(START_URL)
+    }
+
+    // ----------------------------------------------------------------------
+    // Доверенные сайты: остаются в приложении
+    // ----------------------------------------------------------------------
+
+    private fun isTrustedHost(host: String): Boolean {
+        return host == HOST ||
+            host.endsWith(".vercel.app") ||
+            host.endsWith("onrender.com") ||
+            host == "nso.ru" ||
+            host.endsWith(".nso.ru") ||
+            host.contains("gosuslugi") ||
+            host.contains("esia") ||
+            host.endsWith("gov.ru") ||
+            host.endsWith("sber.ru") ||
+            host.endsWith("sberbank.ru") ||
+            host.endsWith("gu-st.ru")
+    }
+
+    private fun openExternal(uri: Uri): Boolean {
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+            true
+        } catch (error: Exception) {
+            true
+        }
+    }
+
+    // ----------------------------------------------------------------------
+    // Кнопка «Подключить дневник»
+    // ----------------------------------------------------------------------
+
+    private fun updateLinkButton(url: String) {
+        val uri = Uri.parse(url)
+        val host = (uri.host ?: "").lowercase()
+        val path = uri.path ?: ""
+
+        // Кнопку показываем только в дневнике и оценках — чтобы не мешала
+        // в чатах, профиле и на экране входа.
+        val mainPage = path.startsWith("/diary") || path.startsWith("/marks")
+
+        linkButton.visibility =
+            if (host == HOST && mainPage && !portalMode) View.VISIBLE else View.GONE
+    }
+
+    private fun showStatus(text: String) {
+        portalBar.visibility = View.VISIBLE
+        status.text = text
+    }
+
+    private fun hidePortalBar() {
+        portalBar.visibility = View.GONE
+    }
+
+    private fun startPortal() {
+        webView.evaluateJavascript("localStorage.getItem('nso_token') || ''") { value ->
+            val token = (value ?: "").trim('"')
+
+            if (token.length < 20 || token == "null") {
+                toast("Сначала войдите в NSO Diary")
+                webView.loadUrl(START_URL)
+                return@evaluateJavascript
+            }
+
+            portalMode = true
+            linking = false
+            linkAttempts = 0
+
+            linkButton.visibility = View.GONE
+            showStatus("Открываем портал… Войдите через Госуслуги")
+            webView.loadUrl(PORTAL_URL)
+        }
+    }
+
+    private fun cancelPortal() {
+        portalMode = false
+        linking = false
+        linkAttempts = 0
+        hidePortalBar()
+        webView.loadUrl(DIARY_URL)
+    }
+
+    // ----------------------------------------------------------------------
+    // Портал: ждём, когда откроется дневник после входа через Госуслуги
+    // ----------------------------------------------------------------------
+
+    private fun onPortalPage(url: String) {
+        val uri = Uri.parse(url)
+        val host = (uri.host ?: "").lowercase()
+
+        val match = Regex("/journal-app/u\\.(\\d+)").find(url)
+
+        if (match != null) {
+            portalUserId = "u." + match.groupValues[1]
+
+            if (!linking) {
+                linkPortal()
+            }
+            return
+        }
+
+        if (host.contains("gosuslugi") || host.contains("esia")) {
+            showStatus("Войдите через Госуслуги — после входа всё сохранится само")
+            return
+        }
+
+        if (host == "nso.ru" || host.endsWith(".nso.ru")) {
+            if (url.contains("/authorize") ||
+                url.contains("/login") ||
+                url.contains("/journal-app")
+            ) {
+                showStatus("Войдите через Госуслуги — после входа всё сохранится само")
+            }
+            return
+        }
+
+        if (host == HOST) {
+            // Пользователь сам вернулся на сайт — выходим из режима привязки
+            portalMode = false
+            linking = false
+            hidePortalBar()
+            updateLinkButton(url)
+        }
+    }
+
+    private fun linkPortal() {
+        if (linking) return
+
+        linking = true
+
+        val cookies = CookieManager.getInstance().getCookie("https://school.nso.ru/") ?: ""
+
+        if (cookies.isEmpty()) {
+            linking = false
+            showStatus("Не удалось прочитать cookies — нажмите «Отмена» и попробуйте снова")
+            return
+        }
+
+        showStatus("Проверяем доступ к порталу…")
+
+        webView.evaluateJavascript("localStorage.getItem('nso_token') || ''") { value ->
+            val token = (value ?: "").trim('"')
+
+            if (token.length < 20 || token == "null") {
+                linking = false
+                portalMode = false
+                hidePortalBar()
+                webView.loadUrl(START_URL)
+                return@evaluateJavascript
+            }
+
+            Thread {
+                val body = JSONObject()
+                    .put("cookies", cookies)
+                    .put("user_id", portalUserId)
+                    .toString()
+
+                val answer = post("/api/eljur/session", token, body)
+
+                runOnUiThread {
+                    if (answer.contains("\"ok\":true")) {
+                        linkAttempts = 0
+                        showStatus("Портал подключён. Загружаем оценки…")
+                        sync(token)
+                    } else {
+                        linking = false
+
+                        if (linkAttempts < 1) {
+                            // Возможно, cookie ещё не успели записаться — пробуем ещё раз
+                            linkAttempts += 1
+
+                            handler.postDelayed({
+                                if (portalMode && !linking) linkPortal()
+                            }, 1800L)
+                        } else {
+                            showStatus(
+                                "Не получилось: " + shortError(answer) +
+                                    ". Нажмите «Отмена» и попробуйте ещё раз"
+                            )
+                        }
+                    }
+                }
+            }.start()
+        }
+    }
+
+    private fun sync(token: String) {
+        showStatus("Скачиваем оценки и домашку…")
+
+        Thread {
+            val answer = post(
+                "/api/eljur/sync",
+                token,
+                JSONObject().put("weeks", SYNC_WEEKS).toString(),
+            )
+
+            runOnUiThread {
+                linking = false
+
+                if (answer.contains("\"ok\":true")) {
+                    portalMode = false
+                    linkAttempts = 0
+
+                    showStatus("Готово: оценки и домашка обновлены")
+
+                    handler.postDelayed({
+                        hidePortalBar()
+                        webView.loadUrl(MARKS_URL)
+                    }, 1800L)
+                } else {
+                    showStatus("Ошибка синхронизации: " + shortError(answer))
+                }
+            }
+        }.start()
+    }
+
+    // ----------------------------------------------------------------------
+    // HTTP и мелочи
+    // ----------------------------------------------------------------------
+
+    private fun post(path: String, bearer: String, json: String): String {
+        var connection: HttpURLConnection? = null
+
+        try {
+            connection = URL(API + path).openConnection() as HttpURLConnection
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 20000
+            connection.readTimeout = 90000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Authorization", "Bearer $bearer")
+
+            OutputStreamWriter(connection.outputStream, "UTF-8").use { it.write(json) }
+
+            val stream = if (connection.responseCode in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+
+            return stream.bufferedReader().use { it.readText() }
+        } catch (error: Exception) {
+            return "{\"detail\":\"${error.message}\"}"
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun shortError(answer: String): String {
+        return try {
+            val detail = JSONObject(answer).opt("detail")
+
+            when (detail) {
+                is String -> detail
+                is JSONObject -> detail.optString("message", detail.toString())
+                else -> answer.take(140)
+            }
+        } catch (error: Exception) {
+            answer.take(140)
+        }
+    }
+
+    private fun toast(text: String) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
     }
 
     override fun onResume() {
@@ -95,14 +403,12 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (webView.canGoBack()) {
+        if (portalMode) {
+            cancelPortal()
+        } else if (webView.canGoBack()) {
             webView.goBack()
         } else {
             super.onBackPressed()
         }
-    }
-
-    fun retry(view: View) {
-        webView.loadUrl(START_URL)
     }
 }
