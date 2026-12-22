@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Версия (например 1.0.1)"
+        description: "Версия (например 1.0.2)"
         required: false
-        default: "1.0.0"
+        default: "1.0.2"
       version_code:
         description: "Номер сборки (целое, каждый раз больше)"
         required: false
-        default: "1"
+        default: "3"
 
 jobs:
   build:
@@ -69,4 +69,3 @@ jobs:
           name: apk
           path: out/*.apk
           retention-days: 30
-
