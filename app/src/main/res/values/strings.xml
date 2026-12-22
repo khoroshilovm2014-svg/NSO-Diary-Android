@@ -3,4 +3,14 @@
     <string name="app_name">NSO Diary</string>
     <string name="link_portal">Подключить дневник</string>
     <string name="cancel">Отмена</string>
+
+    <string name="welcome_title">NSO Diary</string>
+    <string name="welcome_subtitle">Твой школьный дневник,\nтолько современный</string>
+    <string name="welcome_f1">📅  Расписание, домашка и оценки</string>
+    <string name="welcome_f2">🔐  Подключение дневника через Госуслуги</string>
+    <string name="welcome_f3">🤖  ИИ-помощник и чат класса</string>
+    <string name="welcome_f4">🎄  Тёмная, зимняя и другие темы</string>
+    <string name="welcome_start">Войти в дневник</string>
+    <string name="welcome_share">Поделиться приложением</string>
+    <string name="welcome_footer">Проект ученика 6 «Б» класса\nНе официальное приложение Минобразования НСО</string>
 </resources>

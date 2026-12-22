@@ -63,6 +63,10 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        val welcome = findViewById<View>(R.id.welcome)
+        val prefs = getSharedPreferences("nso_app", MODE_PRIVATE)
+        val showWelcome = !prefs.getBoolean("welcome_seen", false)
+
         webView = findViewById(R.id.webView)
         refresh = findViewById(R.id.refresh)
         portalBar = findViewById(R.id.portalBar)
@@ -99,6 +103,13 @@ class MainActivity : AppCompatActivity() {
 
                 val host = (uri.host ?: "").lowercase()
 
+                // В приложении «Синхронизация» — это нативное подключение
+                // через Госуслуги, а не инструкция про закладку браузера.
+                if (host == HOST && (uri.path ?: "").startsWith("/sync")) {
+                    webView.post { startPortal() }
+                    return true
+                }
+
                 if (isTrustedHost(host)) return false
 
                 return openExternal(uri)
@@ -121,7 +132,22 @@ class MainActivity : AppCompatActivity() {
         linkButton.setOnClickListener { startPortal() }
         findViewById<View>(R.id.cancelPortal).setOnClickListener { cancelPortal() }
 
-        webView.loadUrl(START_URL)
+        findViewById<View>(R.id.welcomeStart).setOnClickListener {
+            prefs.edit().putBoolean("welcome_seen", true).apply()
+            welcome.visibility = View.GONE
+            webView.loadUrl(START_URL)
+        }
+        findViewById<View>(R.id.welcomeShare).setOnClickListener { shareApp() }
+
+        if (showWelcome) {
+            // Первый запуск: показываем нативный экран приветствия,
+            // а не сразу страницу сайта.
+            welcome.visibility = View.VISIBLE
+            linkButton.visibility = View.GONE
+        } else {
+            welcome.visibility = View.GONE
+            webView.loadUrl(START_URL)
+        }
     }
 
     // ----------------------------------------------------------------------
@@ -382,6 +408,22 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (error: Exception) {
             answer.take(140)
+        }
+    }
+
+    private fun shareApp() {
+        try {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    "NSO Diary — школьный дневник нового поколения: https://diary-nso.vercel.app"
+                )
+            }
+
+            startActivity(Intent.createChooser(send, "Поделиться NSO Diary"))
+        } catch (error: Exception) {
+            toast("Не получилось открыть меню «Поделиться»")
         }
     }
 
