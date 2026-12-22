@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Версия (например 1.0.2)"
+        description: "Версия (например 1.0.3)"
         required: false
-        default: "1.0.2"
+        default: "1.0.3"
       version_code:
         description: "Номер сборки (целое, каждый раз больше)"
         required: false
-        default: "3"
+        default: "4"
 
 jobs:
   build:
