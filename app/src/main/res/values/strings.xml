@@ -3,6 +3,7 @@
     <string name="app_name">NSO Diary</string>
     <string name="link_portal">Подключить дневник</string>
     <string name="cancel">Отмена</string>
+    <string name="refresh_portal">Обновить</string>
 
     <string name="welcome_title">NSO Diary</string>
     <string name="welcome_subtitle">Твой школьный дневник,\nтолько современный</string>

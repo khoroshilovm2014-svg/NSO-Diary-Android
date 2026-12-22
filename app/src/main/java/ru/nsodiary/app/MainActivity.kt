@@ -58,6 +58,15 @@ class MainActivity : AppCompatActivity() {
     private var linkAttempts = 0
     private var portalUserId = "u.20"
 
+    // Каждые 5 секунд проверяем, не открылся ли уже дневник после входа.
+    private val portalPoll = object : Runnable {
+        override fun run() {
+            if (!portalMode) return
+            if (!linking) checkPortalNow()
+            handler.postDelayed(this, 5000L)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -115,6 +124,15 @@ class MainActivity : AppCompatActivity() {
                 return openExternal(uri)
             }
 
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+
+                // SPA-портал меняет адрес через history API — ловим это сразу.
+                if (portalMode && url != null) {
+                    onPortalPage(url)
+                }
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 refresh.isRefreshing = false
 
@@ -131,6 +149,7 @@ class MainActivity : AppCompatActivity() {
 
         linkButton.setOnClickListener { startPortal() }
         findViewById<View>(R.id.cancelPortal).setOnClickListener { cancelPortal() }
+        findViewById<View>(R.id.portalRefresh).setOnClickListener { manualPortalRefresh() }
 
         findViewById<View>(R.id.welcomeStart).setOnClickListener {
             prefs.edit().putBoolean("welcome_seen", true).apply()
@@ -220,10 +239,12 @@ class MainActivity : AppCompatActivity() {
             linkButton.visibility = View.GONE
             showStatus("Открываем портал… Войдите через Госуслуги")
             webView.loadUrl(PORTAL_URL)
+            startPortalPolling()
         }
     }
 
     private fun cancelPortal() {
+        stopPortalPolling()
         portalMode = false
         linking = false
         linkAttempts = 0
@@ -267,6 +288,7 @@ class MainActivity : AppCompatActivity() {
 
         if (host == HOST) {
             // Пользователь сам вернулся на сайт — выходим из режима привязки
+            stopPortalPolling()
             portalMode = false
             linking = false
             hidePortalBar()
@@ -274,16 +296,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun linkPortal() {
-        if (linking) return
+    private fun linkPortal(retry: Boolean = false) {
+        if ((linking && !retry) || linkAttempts >= 2) return
 
         linking = true
+        linkAttempts += 1
 
-        val cookies = CookieManager.getInstance().getCookie("https://school.nso.ru/") ?: ""
+        val cookies = portalCookies()
 
         if (cookies.isEmpty()) {
-            linking = false
-            showStatus("Не удалось прочитать cookies — нажмите «Отмена» и попробуйте снова")
+            if (linkAttempts < 2) {
+                // Возможно, cookie ещё не успели записаться — пробуем ещё раз.
+                handler.postDelayed({
+                    if (portalMode) linkPortal(true) else linking = false
+                }, 1500L)
+            } else {
+                linking = false
+                showStatus("Не удалось прочитать cookies — нажмите «Обновить» или «Отмена»")
+            }
             return
         }
 
@@ -295,6 +325,7 @@ class MainActivity : AppCompatActivity() {
             if (token.length < 20 || token == "null") {
                 linking = false
                 portalMode = false
+                stopPortalPolling()
                 hidePortalBar()
                 webView.loadUrl(START_URL)
                 return@evaluateJavascript
@@ -313,22 +344,17 @@ class MainActivity : AppCompatActivity() {
                         linkAttempts = 0
                         showStatus("Портал подключён. Загружаем оценки…")
                         sync(token)
+                    } else if (linkAttempts < 2) {
+                        // Возможно, cookie ещё не успели записаться — пробуем ещё раз.
+                        handler.postDelayed({
+                            if (portalMode) linkPortal(true) else linking = false
+                        }, 1800L)
                     } else {
                         linking = false
-
-                        if (linkAttempts < 1) {
-                            // Возможно, cookie ещё не успели записаться — пробуем ещё раз
-                            linkAttempts += 1
-
-                            handler.postDelayed({
-                                if (portalMode && !linking) linkPortal()
-                            }, 1800L)
-                        } else {
-                            showStatus(
-                                "Не получилось: " + shortError(answer) +
-                                    ". Нажмите «Отмена» и попробуйте ещё раз"
-                            )
-                        }
+                        showStatus(
+                            "Не получилось: " + shortError(answer) +
+                                ". Нажмите «Обновить» или «Отмена»"
+                        )
                     }
                 }
             }.start()
@@ -351,6 +377,7 @@ class MainActivity : AppCompatActivity() {
                 if (answer.contains("\"ok\":true")) {
                     portalMode = false
                     linkAttempts = 0
+                    stopPortalPolling()
 
                     showStatus("Готово: оценки и домашка обновлены")
 
@@ -359,10 +386,106 @@ class MainActivity : AppCompatActivity() {
                         webView.loadUrl(MARKS_URL)
                     }, 1800L)
                 } else {
-                    showStatus("Ошибка синхронизации: " + shortError(answer))
+                    linkAttempts = 2
+                    showStatus(
+                        "Ошибка синхронизации: " + shortError(answer) +
+                            ". Нажмите «Обновить» или «Отмена»"
+                    )
                 }
             }
         }.start()
+    }
+
+    // ----------------------------------------------------------------------
+    // Автопроверка входа (каждые 5 секунд) и ручная кнопка «Обновить»
+    // ----------------------------------------------------------------------
+
+    private fun startPortalPolling() {
+        handler.removeCallbacks(portalPoll)
+        if (portalMode) handler.post(portalPoll)
+    }
+
+    private fun stopPortalPolling() {
+        handler.removeCallbacks(portalPoll)
+    }
+
+    private fun checkPortalNow() {
+        if (!portalMode || linking || linkAttempts >= 2) return
+
+        // SPA-портал может менять адрес без onPageFinished, поэтому смотрим
+        // и location.href, и сам документ: вдруг дневник уже открыт.
+        val probe = """(function(){
+  try {
+    var html = document.documentElement.innerHTML || '';
+    var m = location.href.match(/journal-app\/u\.(\d+)/);
+    if (!m) { m = html.match(/journal-app\/u\.(\d+)/); }
+    if (m) return 'u.' + m[1];
+    if (document.querySelector('.dnevnik-day, .dnevnik-lesson, .dnevnik-mark')) return 'diary';
+    return '';
+  } catch (e) { return ''; }
+})()"""
+
+        webView.evaluateJavascript(probe) { raw ->
+            if (!portalMode || linking || linkAttempts >= 2) return@evaluateJavascript
+
+            val value = (raw ?: "").trim('"')
+
+            if (value.startsWith("u.")) {
+                portalUserId = value
+                linkPortal()
+            } else if (value == "diary") {
+                linkPortal()
+            }
+        }
+    }
+
+    private fun portalCookies(): String {
+        val manager = CookieManager.getInstance()
+        val jar = LinkedHashMap<String, String>()
+
+        // Собираем cookie со всех путей портала: часть cookie живёт
+        // только на /journal-app, а часть — на всём school.nso.ru.
+        val urls = listOf(
+            "https://school.nso.ru/journal-app/$portalUserId/",
+            "https://school.nso.ru/journal-app/",
+            "https://school.nso.ru/"
+        )
+
+        for (url in urls) {
+            val raw = manager.getCookie(url) ?: continue
+
+            for (part in raw.split(";")) {
+                val item = part.trim()
+                val index = item.indexOf('=')
+
+                if (index > 0) {
+                    jar[item.substring(0, index).trim()] = item.substring(index + 1).trim()
+                }
+            }
+        }
+
+        return jar.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun manualPortalRefresh() {
+        if (!portalMode || linking) return
+
+        linkAttempts = 0
+        linking = false
+        showStatus("Проверяем вход…")
+        checkPortalNow()
+
+        // Если вход не распознан — перезагружаем страницу портала.
+        handler.postDelayed({
+            if (portalMode && !linking && linkAttempts == 0) {
+                showStatus("Обновляем страницу портала…")
+                webView.reload()
+            }
+        }, 1500L)
+
+        handler.postDelayed({
+            if (portalMode && !linking) checkPortalNow()
+        }, 3200L)
     }
 
     // ----------------------------------------------------------------------
@@ -435,9 +558,11 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         webView.onResume()
         webView.resumeTimers()
+        if (portalMode) startPortalPolling()
     }
 
     override fun onPause() {
+        stopPortalPolling()
         webView.onPause()
         webView.pauseTimers()
         super.onPause()
