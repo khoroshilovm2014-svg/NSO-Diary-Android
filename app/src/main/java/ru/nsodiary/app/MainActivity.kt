@@ -57,6 +57,10 @@ class MainActivity : AppCompatActivity() {
     private var linking = false
     private var linkAttempts = 0
     private var portalUserId = "u.20"
+    // Токен NSO Diary хранится в localStorage НАШЕГО сайта. После перехода
+    // на school.nso.ru прочитать его оттуда уже нельзя (другой origin),
+    // поэтому запоминаем токен до открытия портала.
+    private var portalToken = ""
 
     // Каждые 5 секунд проверяем, не открылся ли уже дневник после входа.
     private val portalPoll = object : Runnable {
@@ -235,6 +239,7 @@ class MainActivity : AppCompatActivity() {
             portalMode = true
             linking = false
             linkAttempts = 0
+            portalToken = token
 
             linkButton.visibility = View.GONE
             showStatus("Открываем портал… Войдите через Госуслуги")
@@ -248,6 +253,7 @@ class MainActivity : AppCompatActivity() {
         portalMode = false
         linking = false
         linkAttempts = 0
+        portalToken = ""
         hidePortalBar()
         webView.loadUrl(DIARY_URL)
     }
@@ -319,46 +325,44 @@ class MainActivity : AppCompatActivity() {
 
         showStatus("Проверяем доступ к порталу…")
 
-        webView.evaluateJavascript("localStorage.getItem('nso_token') || ''") { value ->
-            val token = (value ?: "").trim('"')
+        val token = portalToken
 
-            if (token.length < 20 || token == "null") {
-                linking = false
-                portalMode = false
-                stopPortalPolling()
-                hidePortalBar()
-                webView.loadUrl(START_URL)
-                return@evaluateJavascript
-            }
-
-            Thread {
-                val body = JSONObject()
-                    .put("cookies", cookies)
-                    .put("user_id", portalUserId)
-                    .toString()
-
-                val answer = post("/api/eljur/session", token, body)
-
-                runOnUiThread {
-                    if (answer.contains("\"ok\":true")) {
-                        linkAttempts = 0
-                        showStatus("Портал подключён. Загружаем оценки…")
-                        sync(token)
-                    } else if (linkAttempts < 2) {
-                        // Возможно, cookie ещё не успели записаться — пробуем ещё раз.
-                        handler.postDelayed({
-                            if (portalMode) linkPortal(true) else linking = false
-                        }, 1800L)
-                    } else {
-                        linking = false
-                        showStatus(
-                            "Не получилось: " + shortError(answer) +
-                                ". Нажмите «Обновить» или «Отмена»"
-                        )
-                    }
-                }
-            }.start()
+        if (token.length < 20 || token == "null") {
+            linking = false
+            portalMode = false
+            stopPortalPolling()
+            hidePortalBar()
+            webView.loadUrl(START_URL)
+            return
         }
+
+        Thread {
+            val body = JSONObject()
+                .put("cookies", cookies)
+                .put("user_id", portalUserId)
+                .toString()
+
+            val answer = post("/api/eljur/session", token, body)
+
+            runOnUiThread {
+                if (answer.contains("\"ok\":true")) {
+                    linkAttempts = 0
+                    showStatus("Портал подключён. Загружаем оценки…")
+                    sync(token)
+                } else if (linkAttempts < 2) {
+                    // Возможно, cookie ещё не успели записаться — пробуем ещё раз.
+                    handler.postDelayed({
+                        if (portalMode) linkPortal(true) else linking = false
+                    }, 1800L)
+                } else {
+                    linking = false
+                    showStatus(
+                        "Не получилось: " + shortError(answer) +
+                            ". Нажмите «Обновить» или «Отмена»"
+                    )
+                }
+            }
+        }.start()
     }
 
     private fun sync(token: String) {
